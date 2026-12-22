@@ -16,6 +16,93 @@ from tree_sitter import Node as TSNode
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH
 from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
+_KINDS = {
+    "abstract_class_declaration": "class",
+    "arrow_function": "function",
+    "class": "class",
+    "class_declaration": "class",
+    "enum_declaration": "enum",
+    "function_declaration": "function",
+    "function_expression": "function",
+    "function_signature": "function",
+    "generator_function": "function",
+    "generator_function_declaration": "function",
+    "interface_declaration": "interface",
+    "internal_module": "namespace",
+    "module": "namespace",
+    "type_alias_declaration": "type_alias",
+}
+
+_FUNCTION_VALUES = ("arrow_function", "function_expression", "generator_function")
+
+# Statements that declare what is inside of them
+_WRAPPERS = ("export_statement", "ambient_declaration")
+
+
+def _declaration(node: TSNode) -> TSNode:
+    """Get the declaration in ``export ...``, ``declare ...`` or ``export declare``."""
+    while node.type in _WRAPPERS:
+        inner = node.child_by_field_name("declaration") or next(
+            (
+                child
+                for child in node.named_children
+                if node.type == "ambient_declaration" and child.type != "comment"
+            ),
+            None,
+        )
+        if inner is None:
+            break
+        node = inner
+    return node
+
+
+def _values(node: TSNode) -> list[TSNode]:
+    """Get the values that a declaration, assignment or export sets."""
+    if node.type == "assignment_expression":
+        right = node.child_by_field_name("right")
+        while right is not None and right.type == "assignment_expression":
+            right = right.child_by_field_name("right")
+        return [right] if right is not None else []
+    if node.type == "export_statement":
+        value = node.child_by_field_name("value")
+        return [value] if value is not None else []
+    return [
+        value
+        for child in node.named_children
+        if child.type == "variable_declarator"
+        and (value := child.child_by_field_name("value")) is not None
+    ]
+
+
+def _is_require(value: TSNode) -> bool:
+    """Whether a value is ``require(...)`` or a member of it."""
+    node: TSNode | None = value
+    while node is not None and node.type == "member_expression":
+        node = node.child_by_field_name("object")
+    if node is None or node.type != "call_expression":
+        return False
+    function = node.child_by_field_name("function")
+    return function is not None and function.text == b"require"
+
+
+def _is_module_wrapper(value: TSNode) -> bool:
+    """Whether a value is an IIFE with declarations of its own.
+
+    ``var Vue = function (e) { function a() {} ... }({})`` can hold a whole library.
+    Its declarations have their own chunks, so it is not indexed a second time.
+    """
+    if value.type != "call_expression":
+        return False
+    function = value.child_by_field_name("function")
+    while function is not None and function.type == "parenthesized_expression":
+        function = next(iter(function.named_children), None)
+    if function is None or function.type not in _FUNCTION_VALUES:
+        return False
+    body = function.child_by_field_name("body")
+    return body is not None and any(
+        _KINDS.get(child.type) in ("function", "class") for child in body.named_children
+    )
+
 
 class JSFamilyExtraction:
     """Mixin: shared extraction helpers for JS-family mappings."""
@@ -31,18 +118,7 @@ class JSFamilyExtraction:
         source = content.decode("utf-8", errors="replace")
 
         if concept == UniversalConcept.DEFINITION:
-            if "name" in captures:
-                name_text = self.get_node_text(captures["name"], source).strip()  # type: ignore[attr-defined]
-                return name_text or "definition"
-            if "definition" in captures:
-                node = captures["definition"]
-                text = self.get_node_text(node, source).strip()  # type: ignore[attr-defined]
-                if text.startswith("export default"):
-                    return "export_default"
-                if "module.exports" in text:
-                    return "module_exports"
-                line = node.start_point[0] + 1
-                return f"definition_line_{line}"
+            return self._definition_name(captures["definition"], source)
 
         if concept == UniversalConcept.IMPORT and "definition" in captures:
             node = captures["definition"]
@@ -59,6 +135,58 @@ class JSFamilyExtraction:
             return f"comment_line_{node.start_point[0] + 1}"
 
         return f"unnamed_{concept.value}"
+
+    def _definition_name(self, definition: TSNode, source: str) -> str:
+        """Name a declaration, an export or an assignment."""
+        node = _declaration(definition)
+
+        def text(part: TSNode) -> str:
+            return " ".join(self.get_node_text(part, source).split())  # type: ignore[attr-defined]
+
+        if name := node.child_by_field_name("name"):
+            # declare module "name" is the only name in quotes
+            return (
+                self._string_value(name, source)
+                if name.type == "string"
+                else text(name)
+            )
+
+        if node.type == "assignment_expression":
+            targets = []
+            target: TSNode | None = node
+            while target is not None and target.type == "assignment_expression":
+                if left := target.child_by_field_name("left"):
+                    targets.append(text(left))
+                target = target.child_by_field_name("right")
+            return "module_exports" if "module.exports" in targets else targets[0]
+
+        if node.type == "export_statement":
+            if module := node.child_by_field_name("source"):
+                return f"export_{self._string_value(module, source)}"
+            for child in node.children:
+                if child.type == "default":
+                    return "export_default"
+                if child.type == "=":
+                    return "module_exports"
+                if child.type == "export_clause":
+                    exported = [
+                        text(name)
+                        for specifier in child.named_children
+                        if (name := specifier.child_by_field_name("name"))
+                    ]
+                    return "_".join(["export", *exported])
+
+        names = [
+            text(name)
+            for child in node.named_children
+            if child.type == "variable_declarator"
+            and (name := child.child_by_field_name("name"))
+        ]
+        if names:
+            return ", ".join(names)
+        if definition.type == "ambient_declaration":
+            return "global"
+        return f"definition_line_{definition.start_point[0] + 1}"
 
     def _call_statement_name(self, statement: TSNode, source: str) -> str:
         """Name a top-level call statement.
@@ -122,39 +250,15 @@ class JSFamilyExtraction:
             meta[TOP_LEVEL_STATEMENT] = True
 
         if concept == UniversalConcept.DEFINITION and "definition" in captures:
-            node = captures["definition"]
-            meta["node_type"] = getattr(node, "type", "")
-            init = captures.get("init")
-            target = init or node
-            try:
-                node_type = getattr(target, "type", "")
-                if node_type == "object":
-                    meta["chunk_type_hint"] = "object"
-                elif node_type == "array":
-                    meta["chunk_type_hint"] = "array"
-                else:
-                    for i in range(getattr(target, "child_count", 0)):
-                        child = target.child(i)
-                        if not child:
-                            continue
-                        if child.type == "object":
-                            meta["chunk_type_hint"] = "object"
-                            break
-                        if child.type == "array":
-                            meta["chunk_type_hint"] = "array"
-                            break
-            except Exception:
-                # Best-effort only; do not set hint on failure
-                pass
-            if "chunk_type_hint" not in meta and getattr(node, "type", "") in {
-                # Captured by LEXICAL_DECLARATION_CONFIG in `_shared/js_query_patterns.py`.
-                # `lexical_declaration` doesn't include "variable" in its node type, so we
-                # set `kind` to avoid falling back to the DEFINITION default (FUNCTION).
-                "lexical_declaration",
-                # Captured by VAR_DECLARATION_CONFIG in `_shared/js_query_patterns.py`.
-                "variable_declaration",
-            }:
-                meta["kind"] = "variable"
+            node = _declaration(captures["definition"])
+            meta["node_type"] = node.type
+            values = _values(node)
+            value_type = values[0].type if len(values) == 1 else ""
+            # Without a kind a variable falls back to FUNCTION, and neighbours of
+            # different kinds are merged into one chunk that has the first one's name.
+            meta["kind"] = _KINDS.get(node.type) or _KINDS.get(value_type) or "variable"
+            if value_type in ("object", "array"):
+                meta["chunk_type_hint"] = value_type
         return meta
 
     def extract_content(
@@ -165,6 +269,20 @@ class JSFamilyExtraction:
     ) -> str:
         source = content.decode("utf-8", errors="replace")
         node = captures.get("definition") or next(iter(captures.values()), None)
+        if concept == UniversalConcept.DEFINITION and node is not None and node.parent:
+            if node.parent.type in _WRAPPERS:
+                # The chunk of the export includes it
+                return ""
+            if "nested" in captures and node.parent.type == "program":
+                # TOP_LEVEL_VARIABLES has it
+                return ""
+            if node.type in ("lexical_declaration", "variable_declaration"):
+                values = _values(node)
+                if values and all(_is_require(value) for value in values):
+                    # An import and not a definition
+                    return ""
+                if any(_is_module_wrapper(value) for value in values):
+                    return ""
         return self.get_node_text(node, source) if node is not None else ""  # type: ignore[attr-defined]
 
     def extract_constants(

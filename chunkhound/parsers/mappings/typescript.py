@@ -16,12 +16,12 @@ from chunkhound.parsers.mappings._shared.js_family_extraction import (
     JSFamilyExtraction,
 )
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
-    COMMONJS_EXPORTS_SHORTHAND,
-    COMMONJS_MODULE_EXPORTS,
-    COMMONJS_NESTED_EXPORTS,
-    LEXICAL_DECLARATION_CONFIG,
+    DECLARATIONS,
+    NESTED_LITERAL_VARIABLES,
     TOP_LEVEL_CALL_STATEMENTS,
     TOP_LEVEL_IMPORTS,
+    TOP_LEVEL_VARIABLES,
+    TYPESCRIPT_DECLARATIONS,
 )
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
@@ -120,46 +120,10 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         if concept == UniversalConcept.DEFINITION:
             return "\n".join(
                 [
-                    """
-                ; Standard definitions
-                (function_declaration
-                    name: (identifier) @name
-                ) @definition
-
-                (class_declaration
-                    name: (type_identifier) @name
-                ) @definition
-
-                (enum_declaration
-                    name: (identifier) @name
-                ) @definition
-
-                ; Top-level export (default or named)
-                (export_statement) @definition
-                """,
-                    LEXICAL_DECLARATION_CONFIG,
-                    # Top-level function/arrow declarators
-                    """
-                (program
-                    (lexical_declaration
-                        (variable_declarator
-                            name: (identifier) @name
-                            value: (function_expression)
-                        ) @definition
-                    )
-                )
-                (program
-                    (lexical_declaration
-                        (variable_declarator
-                            name: (identifier) @name
-                            value: (arrow_function)
-                        ) @definition
-                    )
-                )
-                """,
-                    COMMONJS_MODULE_EXPORTS,
-                    COMMONJS_NESTED_EXPORTS,
-                    COMMONJS_EXPORTS_SHORTHAND,
+                    DECLARATIONS,
+                    TYPESCRIPT_DECLARATIONS,
+                    TOP_LEVEL_VARIABLES,
+                    NESTED_LITERAL_VARIABLES,
                 ]
             )
         elif concept == UniversalConcept.COMMENT:

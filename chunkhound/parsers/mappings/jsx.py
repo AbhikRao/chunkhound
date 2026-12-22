@@ -11,15 +11,7 @@ from pathlib import Path
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
-from chunkhound.parsers.mappings._shared.js_query_patterns import (
-    COMMONJS_EXPORTS_SHORTHAND,
-    COMMONJS_MODULE_EXPORTS,
-    COMMONJS_NESTED_EXPORTS,
-    LEXICAL_DECLARATION_CONFIG,
-    VAR_DECLARATION_CONFIG,
-)
 from chunkhound.parsers.mappings.javascript import JavaScriptMapping
-from chunkhound.parsers.universal_engine import UniversalConcept
 
 
 class JSXMapping(JavaScriptMapping):
@@ -172,59 +164,6 @@ class JSXMapping(JavaScriptMapping):
         """
 
         return base_query + jsx_comment_query
-
-    # Universal Concept integration: override to TSX-friendly patterns
-    def get_query_for_concept(self, concept: "UniversalConcept") -> str | None:  # type: ignore[override]
-        if concept == UniversalConcept.DEFINITION:
-            return "\n".join(
-                [
-                    """
-                ; Functions and classes (TSX class name uses type_identifier)
-                (function_declaration
-                    name: (identifier) @name
-                ) @definition
-
-                (class_declaration
-                    name: (type_identifier) @name
-                ) @definition
-
-                ; Exports
-                (export_statement) @definition
-                """,
-                    LEXICAL_DECLARATION_CONFIG,
-                    VAR_DECLARATION_CONFIG,
-                    # Top-level const/let function/arrow
-                    """
-                (program
-                    (lexical_declaration
-                        (variable_declarator
-                            name: (identifier) @name
-                            value: (function_expression)
-                        ) @definition
-                    )
-                )
-                (program
-                    (lexical_declaration
-                        (variable_declarator
-                            name: (identifier) @name
-                            value: (arrow_function)
-                        ) @definition
-                    )
-                )
-                """,
-                    COMMONJS_MODULE_EXPORTS,
-                    COMMONJS_NESTED_EXPORTS,
-                    COMMONJS_EXPORTS_SHORTHAND,
-                ]
-            )
-        elif concept == UniversalConcept.COMMENT:
-            return """
-            (comment) @definition
-            """
-        elif concept in (UniversalConcept.IMPORT, UniversalConcept.BLOCK):
-            # Same top-level imports and call statements as JavaScript.
-            return super().get_query_for_concept(concept)
-        return None
 
     def extract_component_name(self, node: TSNode | None, source: str) -> str:
         """Extract React component name from a function definition.

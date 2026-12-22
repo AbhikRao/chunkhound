@@ -26,22 +26,19 @@ def test_js_scalar_declaration_maps_to_variable():
     not ParserFactory().is_language_available(Language.JAVASCRIPT),
     reason="JavaScript parser not available",
 )
-def test_js_variable_declarator_maps_to_variable_via_node_type():
+def test_js_function_in_a_variable_maps_to_function():
     factory = ParserFactory()
     parser = factory.create_parser(Language.JAVASCRIPT)
 
-    # This matches the explicit top-level arrow/function declarator query patterns,
-    # where `@definition` captures the `variable_declarator` node (not a
-    # `lexical_declaration` / `variable_declaration` wrapper).
     content = "const f = () => 1;\n"
     chunks = parser.parse_content(content, "test.js", FileId(1))
     assert chunks
 
     f = next((c for c in chunks if c.symbol == "f"), None)
     assert f is not None
-    assert f.metadata.get("node_type") == "variable_declarator"
-    assert f.metadata.get("kind") is None
-    assert f.chunk_type == ChunkType.VARIABLE
+    assert f.code.startswith("const f =")
+    assert f.metadata.get("kind") == "function"
+    assert f.chunk_type == ChunkType.FUNCTION
 
 
 @pytest.mark.skipif(

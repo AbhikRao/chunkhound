@@ -268,7 +268,7 @@ const message = ref('Hello')
         ]
         assert [c.symbol for c in template_chunks] == ["vue_template"]
         assert "{{ message }}" in template_chunks[0].code
-        assert len(chunks) == 1
+        assert [c.symbol for c in chunks if c not in template_chunks] == ["message"]
 
 
 class TestVueTemplateMetadata:

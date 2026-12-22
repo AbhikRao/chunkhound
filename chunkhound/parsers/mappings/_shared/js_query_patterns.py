@@ -1,25 +1,54 @@
 """Shared tree-sitter query fragments for JS-family mappings (JS/TS/JSX)."""
 
-# const/let with any value type (any scope)
-LEXICAL_DECLARATION_CONFIG = """
-; const/let with any value type (any scope)
-(lexical_declaration
-    (variable_declarator
-        name: (identifier) @name
-        value: [(object) (array) (number) (string) (true) (false) (null) (undefined)] @init
-    )
-) @definition
+# Functions, classes and exports (any scope). A type may be written in a namespace
+# or a function, so these are not limited to the top level.
+DECLARATIONS = """
+(function_declaration) @definition
+(generator_function_declaration) @definition
+(class_declaration) @definition
+(export_statement) @definition
 """
 
-# var with any value type (JS/JSX only, any scope)
-VAR_DECLARATION_CONFIG = """
-; var with any value type (any scope)
-(variable_declaration
-    (variable_declarator
-        name: (identifier) @name
-        value: [(object) (array) (number) (string) (true) (false) (null) (undefined)] @init
+TYPESCRIPT_DECLARATIONS = """
+(abstract_class_declaration) @definition
+(ambient_declaration) @definition
+(enum_declaration) @definition
+(function_signature) @definition
+(interface_declaration) @definition
+(internal_module) @definition
+(module) @definition
+(type_alias_declaration) @definition
+"""
+
+# Top-level variables and assignments, whatever their value
+TOP_LEVEL_VARIABLES = """
+(program
+    [
+        (lexical_declaration)
+        (variable_declaration)
+    ] @definition
+)
+
+; module.exports = ..., exports.name = ..., Name.prototype.method = ...
+(program
+    (expression_statement
+        (assignment_expression) @definition
     )
-) @definition
+)
+"""
+
+# const, let and var in any other scope, if they have a literal value
+_LITERAL = """
+    (variable_declarator
+        name: (identifier)
+        value: [
+            (object) (array) (number) (string) (true) (false) (null) (undefined)
+        ]
+    ) @nested
+"""
+NESTED_LITERAL_VARIABLES = f"""
+(lexical_declaration {_LITERAL}) @definition
+(variable_declaration {_LITERAL}) @definition
 """
 
 # Top-level ES imports (UniversalConcept.IMPORT)
@@ -32,7 +61,7 @@ TOP_LEVEL_IMPORTS = """
 
 # Top-level call statements (UniversalConcept.BLOCK): describe/it/test, IIFEs,
 # main(), app.listen(...), top-level await. Assignment statements are
-# deliberately NOT captured; the CommonJS patterns below already own those.
+# deliberately NOT captured; TOP_LEVEL_VARIABLES already owns those.
 TOP_LEVEL_CALL_STATEMENTS = """
 ; Top-level call statements (incl. top-level await)
 (program
@@ -42,57 +71,5 @@ TOP_LEVEL_CALL_STATEMENTS = """
             (await_expression (call_expression))
         ]
     ) @definition
-)
-"""
-
-# CommonJS patterns
-COMMONJS_MODULE_EXPORTS = """
-; CommonJS assignment: module.exports = ...
-(program
-    (expression_statement
-        (assignment_expression
-            left: (member_expression
-                object: (identifier) @lhs_module
-                property: (property_identifier) @lhs_exports
-            )
-            right: [(object) (array)] @init
-        ) @definition
-        (#eq? @lhs_module "module")
-        (#eq? @lhs_exports "exports")
-    )
-)
-"""
-
-COMMONJS_NESTED_EXPORTS = """
-; CommonJS nested assignment: module.exports.something = ...
-(program
-    (expression_statement
-        (assignment_expression
-            left: (member_expression
-                object: (member_expression
-                    object: (identifier) @lhs_module_n
-                    property: (property_identifier) @lhs_exports_n
-                )
-            )
-            right: [(object) (array)] @init
-        ) @definition
-        (#eq? @lhs_module_n "module")
-        (#eq? @lhs_exports_n "exports")
-    )
-)
-"""
-
-COMMONJS_EXPORTS_SHORTHAND = """
-; CommonJS assignment: exports.something = ...
-(program
-    (expression_statement
-        (assignment_expression
-            left: (member_expression
-                object: (identifier) @lhs_exports
-            )
-            right: [(object) (array)] @init
-        ) @definition
-        (#eq? @lhs_exports "exports")
-    )
 )
 """
