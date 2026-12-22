@@ -15,6 +15,8 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+_KEYS = ("bare_key", "quoted_key", "dotted_key")
+
 
 class TomlMapping(BaseMapping):
     """TOML-specific mapping for universal concepts using built-in TOML parsing."""
@@ -51,18 +53,15 @@ class TomlMapping(BaseMapping):
         Returns valid tree-sitter queries that work with tree-sitter-toml grammar.
         """
         if concept == UniversalConcept.DEFINITION:
-            # Match TOML tables and key-value pairs as definitions
             return """
                 (table) @definition
-                
+                (table_array_element) @definition
                 (pair) @definition
             """
 
         elif concept == UniversalConcept.BLOCK:
-            # Match string values and other content blocks
-            return """
-                (string) @definition
-            """
+            # Every value belongs to a pair
+            return ""
 
         elif concept == UniversalConcept.STRUCTURE:
             # No document-level captures - let cAST handle structure
@@ -86,45 +85,44 @@ class TomlMapping(BaseMapping):
     ) -> str:
         """Extract name from captures for this concept."""
 
-        # Convert bytes to string for TOML parsing
-        source = content.decode("utf-8")
+        node = captures["definition"]
+        if concept == UniversalConcept.COMMENT:
+            return f"comment_line_{node.start_point[0] + 1}"
+        return self._key_path(node, content)
 
-        try:
-            data = tomllib.loads(source)
+    def _key_path(self, node: Node, content: bytes) -> str:
+        """Get the full key of a table or pair, like ``tool.ruff.line-length``.
 
-            if concept == UniversalConcept.DEFINITION:
-                # For TOML tables and key-value pairs
-                if isinstance(data, dict):
-                    # Look for common naming patterns at root level
-                    for key in ["name", "title", "package", "project"]:
-                        if key in data:
-                            if isinstance(data[key], dict) and "name" in data[key]:
-                                return f"definition_{data[key]['name']}"
-                            elif isinstance(data[key], str):
-                                return f"definition_{data[key]}"
+        An element of an array of tables has its position: ``bin[0].name``.
+        """
+        path = ""
+        current: Node | None = node
+        while current is not None and current.parent is not None:
+            step = ""
+            if current.type in ("pair", "table", "table_array_element"):
+                step = self._key(current, content)
+            if current.type == "table_array_element":
+                index = 0
+                previous = current.prev_named_sibling
+                while previous is not None:
+                    index += (
+                        previous.type == "table_array_element"
+                        and self._key(previous, content) == step
+                    )
+                    previous = previous.prev_named_sibling
+                step = f"{step}[{index}]"
+            elif current.parent.type == "array":
+                step = f"[{current.parent.named_children.index(current)}]"
+            if step:
+                separator = "." if path and not path.startswith("[") else ""
+                path = f"{step}{separator}{path}"
+            current = current.parent
+        return path
 
-                    # Use first key as name
-                    first_key = next(iter(data.keys()), None)
-                    if first_key:
-                        return f"definition_{first_key}"
-
-                return "toml_definition"
-
-            elif concept == UniversalConcept.BLOCK:
-                # Count nested tables
-                table_count = sum(1 for v in data.values() if isinstance(v, dict))
-                if table_count > 0:
-                    return "toml_tables"
-                return "toml_kvpairs"
-
-            elif concept == UniversalConcept.STRUCTURE:
-                return "toml_document"
-
-        except Exception:
-            # Handle TOML parsing errors
-            pass
-
-        return "unnamed"
+    def _key(self, node: Node, content: bytes) -> str:
+        """Get the key as written in a table header or before the equals sign."""
+        key = next((c for c in node.named_children if c.type in _KEYS), None)
+        return self.get_node_text(key, content).strip()
 
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
@@ -148,164 +146,22 @@ class TomlMapping(BaseMapping):
     ) -> dict[str, Any]:
         """Extract TOML-specific metadata."""
 
-        metadata = {}
+        node = captures["definition"]
+        metadata: dict[str, Any] = {"node_type": node.type}
 
-        def_node = captures.get("definition") or (
-            list(captures.values())[0] if captures else None
-        )
-        if def_node is not None:
-            metadata["node_type"] = getattr(def_node, "type", "")
-            if def_node.type == "pair":
+        if concept == UniversalConcept.DEFINITION:
+            if node.type == "pair":
                 metadata["kind"] = "mapping_pair"
                 metadata["chunk_type_hint"] = "key_value"
-            elif def_node.type == "table":
+                value = node.named_children[-1]
+                metadata["value_type"] = value.type
+            else:
                 metadata["kind"] = "table"
                 metadata["chunk_type_hint"] = "table"
-
-        source = content.decode("utf-8")
-        try:
-            data = tomllib.loads(source)
-            # Store parsed data in metadata for structured access if needed
-            metadata["parsed_toml"] = data
-
-            if concept == UniversalConcept.DEFINITION:
-                if isinstance(data, dict):
-                    metadata["data_type"] = "table"
-                    metadata["key_count"] = len(data)
-
-                    # Analyze key and value types
-                    value_types = set()
-                    table_keys = []
-                    scalar_keys = []
-                    array_keys = []
-
-                    for key, value in data.items():
-                        value_type = type(value).__name__
-                        value_types.add(value_type)
-
-                        if isinstance(value, dict):
-                            table_keys.append(key)
-                        elif isinstance(value, list):
-                            array_keys.append(key)
-                        else:
-                            scalar_keys.append(key)
-
-                    metadata["value_types"] = list(value_types)
-                    if table_keys:
-                        metadata["table_keys"] = table_keys
-                    if array_keys:
-                        metadata["array_keys"] = array_keys
-                    if scalar_keys:
-                        metadata["scalar_keys"] = scalar_keys
-
-                    # Detect common TOML file types
-                    if "package" in data or "project" in data:
-                        metadata["toml_type"] = "project_config"
-                    elif "tool" in data:
-                        metadata["toml_type"] = "tool_config"
-                    elif any(key in data for key in ["server", "database", "client"]):
-                        metadata["toml_type"] = "app_config"
-                    elif "build-system" in data or "dependencies" in data:
-                        metadata["toml_type"] = "build_config"
-
-                    # Analyze nested structure depth
-                    max_depth = self._calculate_toml_depth(data)
-                    metadata["max_depth"] = max_depth
-
-            elif concept == UniversalConcept.BLOCK:
-                metadata["toml_type"] = type(data).__name__
-
-                if isinstance(data, dict):
-                    # Count different types of content
-                    metadata["nested_tables"] = sum(
-                        1 for v in data.values() if isinstance(v, dict)
-                    )
-                    metadata["arrays"] = sum(
-                        1 for v in data.values() if isinstance(v, list)
-                    )
-                    metadata["scalars"] = sum(
-                        1 for v in data.values() if not isinstance(v, (dict, list))
-                    )
-
-                    # Detect array of tables pattern
-                    array_of_tables = []
-                    for key, value in data.items():
-                        if (
-                            isinstance(value, list)
-                            and value
-                            and isinstance(value[0], dict)
-                        ):
-                            array_of_tables.append(key)
-
-                    if array_of_tables:
-                        metadata["array_of_tables"] = array_of_tables
-
-            elif concept == UniversalConcept.STRUCTURE:
-                metadata["root_type"] = type(data).__name__
-
-                # Calculate overall document statistics
-                total_keys = self._count_toml_keys(data)
-                metadata["total_keys"] = total_keys
-
-                max_depth = self._calculate_toml_depth(data)
-                metadata["max_depth"] = max_depth
-
-                # Detect comments in source (since we can't parse them structurally)
-                comment_count = source.count("#")
-                if comment_count > 0:
-                    metadata["comment_lines"] = comment_count
-
-        except Exception as e:
-            metadata["parse_error"] = str(e)
-            metadata["is_valid_toml"] = False
+                pairs = [c for c in node.named_children if c.type == "pair"]
+                metadata["key_count"] = len(pairs)
 
         return metadata
-
-    def _calculate_toml_depth(self, data: Any, current_depth: int = 1) -> int:
-        """Calculate maximum depth of TOML structure."""
-        if isinstance(data, dict):
-            if not data:
-                return current_depth
-            return max(
-                self._calculate_toml_depth(v, current_depth + 1) for v in data.values()
-            )
-        elif isinstance(data, list):
-            if not data:
-                return current_depth
-            max_item_depth = current_depth
-            for item in data:
-                item_depth = self._calculate_toml_depth(item, current_depth + 1)
-                max_item_depth = max(max_item_depth, item_depth)
-            return max_item_depth
-        else:
-            return current_depth
-
-    def _count_toml_keys(self, data: Any) -> int:
-        """Count total number of keys in TOML structure."""
-        if isinstance(data, dict):
-            return len(data) + sum(self._count_toml_keys(v) for v in data.values())
-        elif isinstance(data, list):
-            return sum(self._count_toml_keys(item) for item in data)
-        else:
-            return 0
-
-    def _extract_toml_comments(self, source: str) -> list[dict[str, Any]]:
-        """Extract comments from TOML source (simple line-based extraction)."""
-        comments = []
-        lines = source.split("\n")
-
-        for line_num, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                comments.append(
-                    {
-                        "line": line_num,
-                        "content": stripped[1:].strip(),
-                        "full_line": line,
-                    }
-                )
-
-        return comments
 
     def resolve_import_paths(
         self, import_text: str, base_dir: Path, source_file: Path
@@ -319,11 +175,7 @@ class TomlMapping(BaseMapping):
         captures: dict[str, Any],
         content: bytes,
     ) -> list[dict[str, str]] | None:
-        """Extract TOML table names and key-value pairs with scalar values.
-
-        Returns constant definitions for:
-        - Table names as constants
-        - Key-value pairs with scalar values
+        """Get the full key and value of a scalar, or the name of a table.
 
         Args:
             concept: The UniversalConcept being extracted
@@ -336,48 +188,19 @@ class TomlMapping(BaseMapping):
         if concept != UniversalConcept.DEFINITION:
             return None
 
-        source = content.decode("utf-8")
+        node = captures["definition"]
+        name = self._key_path(node, content)
+        if node.type == "table":
+            return [{"name": name, "value": "[table]"}]
+        if node.type == "table_array_element":
+            return [{"name": name, "value": "[array_table]"}]
 
-        try:
-            data = tomllib.loads(source)
-
-            constants = []
-
-            def extract_from_dict(d: dict, prefix: str = "") -> None:
-                """Recursively extract constants from nested dict."""
-                for key, value in d.items():
-                    full_key = f"{prefix}.{key}" if prefix else key
-
-                    if isinstance(value, dict):
-                        # Add table name as constant
-                        constants.append({"name": full_key, "value": "[table]"})
-                        # Recurse into nested table
-                        extract_from_dict(value, full_key)
-                    elif isinstance(value, list):
-                        # Handle arrays of tables (list of dicts)
-                        if value and isinstance(value[0], dict):
-                            for idx, item in enumerate(value):
-                                if isinstance(item, dict):
-                                    # Add array element marker
-                                    indexed_key = f"{full_key}[{idx}]"
-                                    constants.append(
-                                        {"name": indexed_key, "value": "[array_table]"}
-                                    )
-                                    # Recurse into array element
-                                    extract_from_dict(item, indexed_key)
-                    elif value is not None and isinstance(
-                        value, (str, int, float, bool)
-                    ):
-                        # Add scalar value
-                        value_str = str(value)
-                        if len(value_str) > MAX_CONSTANT_VALUE_LENGTH:
-                            value_str = value_str[:MAX_CONSTANT_VALUE_LENGTH]
-
-                        constants.append({"name": full_key, "value": value_str})
-
-            extract_from_dict(data)
-
-            return constants if constants else None
-
-        except Exception:
+        value_node = node.named_children[-1]
+        if value_node.type not in ("string", "integer", "float", "boolean"):
             return None
+        try:
+            text = self.get_node_text(value_node, content)
+            value = str(tomllib.loads(f"value = {text}")["value"])
+        except tomllib.TOMLDecodeError:
+            return None
+        return [{"name": name, "value": value[:MAX_CONSTANT_VALUE_LENGTH]}]

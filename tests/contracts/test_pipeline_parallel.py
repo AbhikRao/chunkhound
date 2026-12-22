@@ -47,9 +47,9 @@ class TestPipelineParallel:
             # Initial index.
             initial = index_with_rust(work_dir, db_dir, skip_embeddings=False)
 
-            # Sanity: 5 files, 25 chunks for the standard fixture.
-            assert initial.chunks_written == 25, (
-                f"Expected 25 chunks from initial index, got {initial.chunks_written}"
+            # Sanity: 5 files, 21 chunks for the standard fixture.
+            assert initial.chunks_written == 21, (
+                f"Expected 21 chunks from initial index, got {initial.chunks_written}"
             )
 
             # Modify main.py: append a function.
