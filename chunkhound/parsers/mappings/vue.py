@@ -151,8 +151,7 @@ class VueMapping(TypeScriptMapping):
         for child in start_tag_node.children:
             if child.type == "attribute":
                 # Get the attribute text (e.g., "lang=\"ts\"" or "setup")
-                attr_text = source[child.start_byte : child.end_byte]
-                attrs.append(attr_text)
+                attrs.append(self.get_node_text(child, source))
 
         return " ".join(attrs)
 
@@ -208,9 +207,7 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    script_content = content[
-                        raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    script_content = self.get_node_text(raw_text_node, content)
                     start_line = raw_text_node.start_point[0] + 1
                     sections["script"].append((attrs, script_content, start_line))
 
@@ -233,7 +230,9 @@ class VueMapping(TypeScriptMapping):
                     # Content starts after start_tag ends and goes until end_tag starts
                     content_start = start_tag.end_byte
                     content_end = end_tag.start_byte
-                    template_content = content[content_start:content_end]
+                    template_content = content.encode("utf-8")[
+                        content_start:content_end
+                    ].decode("utf-8")
                     start_line = start_tag.end_point[0] + 1
                     sections["template"].append((attrs, template_content, start_line))
 
@@ -257,9 +256,7 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    style_content = content[
-                        raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    style_content = self.get_node_text(raw_text_node, content)
                     start_line = raw_text_node.start_point[0] + 1
                     sections["style"].append((attrs, style_content, start_line))
 
